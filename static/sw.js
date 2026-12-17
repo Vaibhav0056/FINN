@@ -3,7 +3,7 @@
      (stale-while-revalidate), so the shell paints in well under 300 ms on repeat visits.
    - API data is never cached: stale financial data is worse than none. The page shows its own "stale" notice.
    - Web Push display + click-through to the alert's card. */
-const SHELL = "finn-shell-v13";
+const SHELL = "finn-shell-v14";
 const SHELL_URLS = ["/", "/static/app.css", "/static/app.js", "/static/charts.js", "/static/icons.svg", "/manifest.json", "/static/icons/icon-192.png",
                     "/static/vendor/alpine-3.14.8.min.js"];
 
@@ -12,7 +12,7 @@ self.addEventListener("install", (e) => {
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== SHELL) await caches.delete(k);
+    for (const k of await caches.keys()) if (k.startsWith("finn-shell-") && k !== SHELL) await caches.delete(k);
     await self.clients.claim();
   })());
 });
@@ -26,8 +26,9 @@ self.addEventListener("fetch", (event) => {
   if (!isShell) return;   // API and everything else: straight to the network
   event.respondWith((async () => {
     const cache = await caches.open(SHELL);
-    const cached = await cache.match(req, { ignoreSearch: true });
-    const fresh = fetch(req).then((res) => { if (res.ok) cache.put(req, res.clone()); return res; }).catch(() => null);
+    const key = url.pathname;
+    const cached = await cache.match(key);
+    const fresh = fetch(req).then(async (res) => { if (res.ok) await cache.put(key, res.clone()); return res; }).catch(() => null);
     return cached || (await fresh) || Response.error();
   })());
 });

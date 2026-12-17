@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from finn import experience, web, web_ui
+from finn import experience, market_desk, web, web_ui
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 STARTED_AT = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -34,6 +34,7 @@ app = FastAPI(title="FINN", lifespan=lifespan)
 app.include_router(web.router)
 app.include_router(web_ui.router)
 app.include_router(experience.router)
+app.include_router(market_desk.router)
 app.middleware("http")(web.timing_middleware)
 
 

@@ -25,15 +25,17 @@ function store(key, val) {           // per-viewer conveniences only; never requ
 }
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const homeRoute = () => matchMedia("(min-width: 900px)").matches ? "market" : "today";
 
 function finn() {
   return {
-    route: ((location.hash || "#today").slice(1).split("/")[0]) || "today", param: null,
+    route: ((location.hash || "#" + homeRoute()).slice(1).split("/")[0]) || homeRoute(), param: null,
     theme: store("finn.theme") || "system",
     net: { waking: false, error: null, stale: false }, warm: false,
     win: store("finn.window") || "24h", custom: { from: "", to: "" }, pick: false,
     digest: null, catalysts: [], catalystsLoaded: false, routineOpen: false, worthAll: false,
     holdings: null, holding: null, editing: false, draft: null, appState: null,
+    desk: null, deskBusy: false, deskError: "", deskFilter: "", deskSort: "symbol",
     logos: {}, alerts: null, unread: 0, unreadOlder: 0, rules: null, alertsAll: false,
     rq: { ticker: "", job: null, report: null, stage: null, progress: 0, stages: [], error: null, open: {}, st: {}, dur: {}, t0: 0 },
     rtab: "ledger", recent: store("finn.recent") || [], tick: Date.now(),
@@ -54,6 +56,9 @@ function finn() {
       if (q === "light" || q === "dark") this.theme = q; else this.applyTheme();
       this.loadLogos();
       window.addEventListener("hashchange", () => this.go());
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && this.route === "market") this.loadDesk();
+      });
       window.addEventListener("finn-evidence", (e) => this.openEvidence(e.detail.document_id, e.detail.page, e.detail.quote));
       this.api("/api/v2/flags").then((f) => (this.featureFlags = f)).catch(() => { this.net.error = null; });
       this.go();
@@ -97,18 +102,20 @@ function finn() {
     retry() { this.net.error = null; this.go(); },
 
     go() {
-      const h = (location.hash || "#today").slice(1);
+      const h = (location.hash || "#" + homeRoute()).slice(1);
       const [name, ...rest] = h.split("/");
       const param = rest.join("/") || null;
       this.sheet = null; this.pick = false;
       if (name === "card" && param) {
-        if (!["today", "gallery", "holding"].includes(this.route)) this.route = "today";
-        if (!this.digest) this.loadToday();
+        if (!["today", "gallery", "holding", "market"].includes(this.route)) this.route = "today";
+        if (this.route === "today" && !this.digest) this.loadToday();
         this.openCard(+param); return;
       }
-      this.route = ["today", "holdings", "holding", "research", "alerts", "settings", "gallery"].includes(name) ? name : "today";
+      clearTimeout(this._deskTimer);
+      this.route = ["market", "today", "holdings", "holding", "research", "alerts", "settings", "gallery"].includes(name) ? name : homeRoute();
       this.param = param;
       window.scrollTo(0, 0);
+      if (this.route === "market") this.loadDesk();
       if (this.route === "today") this.loadToday();
       if (this.route === "holdings") this.loadHoldings();
       if (this.route === "holding" && param) this.loadHolding(param);
@@ -121,8 +128,39 @@ function finn() {
     back() { if (history.length > 1) history.back(); else this.nav("#today"); },
     backable() { return ["holding", "settings", "gallery"].includes(this.route) || (this.route === "research" && this.param); },
     title() {
-      return { holdings: "Holdings", holding: this.holding?.symbol || this.param, alerts: "Alerts", settings: "Settings", gallery: "Gallery",
+      return { market: "Market desk", holdings: "Holdings", holding: this.holding?.symbol || this.param, alerts: "Alerts", settings: "Settings", gallery: "Gallery",
                research: this.param ? (this.rq.report?.symbol || this.param) : "Research" }[this.route] || "";
+    },
+    async loadDesk() {
+      if (this.deskBusy || document.hidden) return;
+      clearTimeout(this._deskTimer);
+      this.deskBusy = true;
+      try {
+        const response = await fetch("/api/v2/market-desk", {cache: "no-store", signal: AbortSignal.timeout(30000)});
+        if (!response.ok) throw new Error("Market data is unavailable");
+        this.desk = await response.json();
+        this.deskError = "";
+      } catch (error) {
+        this.deskError = this.desk ? "Refresh failed. Showing the previous update." : "Could not load the market desk.";
+      } finally {
+        this.deskBusy = false;
+        if (this.route === "market") {
+          this._deskTimer = setTimeout(() => this.loadDesk(), (this.desk?.refresh_seconds || 120) * 1000);
+        }
+      }
+    },
+    deskRows() {
+      const query = this.deskFilter.trim().toLowerCase();
+      const rows = (this.desk?.holdings || []).filter((h) => (h.symbol + " " + h.name).toLowerCase().includes(query));
+      if (this.deskSort === "movers") rows.sort((a, b) =>
+        (b.day_pct == null ? -1 : Math.abs(b.day_pct)) - (a.day_pct == null ? -1 : Math.abs(a.day_pct)));
+      return rows;
+    },
+    deskStamp(iso) {
+      return new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, ...IST });
+    },
+    deskPct(value) {
+      return value == null ? "–" : (value > 0 ? "+" : "") + value.toFixed(2) + "%";
     },
     eyebrow() {
       if (this.route === "holding" && this.holding) return this.holding.name + (this.holding.sector ? " · " + this.holding.sector : "");
@@ -309,7 +347,7 @@ function finn() {
     },
     closeSheet() {
       this.sheet = null; this.evidence = null;
-      if (location.hash.startsWith("#card/")) history.replaceState(null, "", "#today");
+      if (location.hash.startsWith("#card/")) history.replaceState(null, "", this.route === "market" ? "#market" : "#today");
     },
     docOf(c) { return c?.document_id || c?.payload?.document_id || null; },   // feed cards carry it in the payload
     async openEvidence(docId, page, quote) {

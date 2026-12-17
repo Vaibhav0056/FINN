@@ -6,6 +6,7 @@ A PDF with (almost) no text layer is marked `unparseable` and shown as such; it 
 from __future__ import annotations
 
 import logging
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -62,9 +63,16 @@ def fetch_document(doc_id: int, http: PoliteHTTP | None = None) -> dict:
         digest = sha256_bytes(blob)
         PDF_DIR.mkdir(parents=True, exist_ok=True)
         path = PDF_DIR / f"{digest}.pdf"
-        if not path.exists():
-            path.write_bytes(blob)
-        texts = page_texts(path)
+        # Write beside the target, then rename. A concurrent reader only sees complete files.
+        with tempfile.NamedTemporaryFile(dir=PDF_DIR, prefix="finn-pdf-", suffix=".tmp", delete=False) as handle:
+            temp_path = Path(handle.name)
+        try:
+            temp_path.write_bytes(blob)
+            texts = page_texts(temp_path)
+            if not path.exists():
+                temp_path.replace(path)
+        finally:
+            temp_path.unlink(missing_ok=True)
         scanned = is_scanned(texts)
         with session() as s:
             dup = s.scalar(select(Document).where(Document.sha256 == digest, Document.id != doc_id))

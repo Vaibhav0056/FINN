@@ -17,6 +17,7 @@ from .fiscal import IST
 
 log = logging.getLogger("finn.scheduler")
 state = {"enabled": False, "slots_ist": ["08:00", "16:30", "19:00", "22:00"], "last_run": None, "last_result": None,
+         "last_cleanup": None,
          "last_error": None, "running": False, "next_run": None}
 
 
@@ -59,7 +60,9 @@ def run_once(trigger: str = "scheduler") -> dict:
     state["running"] = True
     try:
         out = ingest.run(trigger=trigger)
-        state.update(last_run=datetime.now(IST).isoformat(timespec="seconds"), last_result=_summary(out), last_error=None)
+        errors = ingest.run_errors(out)
+        state.update(last_run=datetime.now(IST).isoformat(timespec="seconds"), last_result=_summary(out),
+                     last_error="; ".join(errors) if errors else None)
         return out
     except Exception as e:  # noqa: BLE001 - a failed run never takes the app down; the last good data keeps serving
         log.exception("ingest failed")
@@ -79,6 +82,8 @@ def _summary(out: dict) -> dict:
 
 def _loop():
     last = None
+    cleanup_day = None
+    attempted_slot, attempts, retry_at = None, 0, None
     try:      # catch up only if a slot was missed since the last successful run (any process), not on every restart
         from .ingest import announcements_age
         age = announcements_age()
@@ -87,9 +92,28 @@ def _loop():
         pass
     while True:
         now = datetime.now(IST)
-        if due(now, last):
-            run_once()
-            last = datetime.now(IST)
+        if now.date() != cleanup_day:
+            cleanup_day = now.date()
+            try:
+                from .maintenance import prune_pdfs
+                result = prune_pdfs(apply=True)
+                state["last_cleanup"] = {"at": now.isoformat(timespec="seconds"),
+                                         **{k: result[k] for k in ("removed", "bytes_reclaimed")},
+                                         "errors": len(result["errors"])}
+                if result["errors"]:
+                    log.warning("PDF cache cleanup: %s", result["errors"])
+            except Exception:
+                log.exception("PDF cache cleanup failed")
+        slot = last_slot(now)
+        if slot != attempted_slot:
+            attempted_slot, attempts, retry_at = slot, 0, None
+        if due(now, last) and attempts < 2 and (retry_at is None or now >= retry_at):
+            result = run_once()
+            attempts += 1
+            if result.get("skipped") or result.get("error") or state["last_error"]:
+                retry_at = datetime.now(IST) + timedelta(minutes=10)
+            else:
+                last = datetime.now(IST)
         state["next_run"] = next_slot(datetime.now(IST)).isoformat(timespec="minutes")
         time.sleep(60)
 

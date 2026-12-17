@@ -5,6 +5,7 @@
   seed        seed companies (data/companies.csv) and default alert rules
   ingest      prices, filings, calendar, document links           (Phase 1)
   pipeline    classify -> score -> enrich -> thesis -> alerts -> notify (Phase 2+)
+  maintenance preview retention (pass --apply to delete, --files-only to skip the database)
   serve       run the API + PWA on http://localhost:8000
   test        run the unit tests
   evals       python -m evals.run                                  (Phase 12)
@@ -52,6 +53,10 @@ def pipeline():
     run(PY, "-m", "finn.pipeline")
 
 
+def maintenance():
+    run(PY, "-m", "finn.maintenance", *sys.argv[2:])
+
+
 def serve():
     port = os.getenv("PORT", "8000")
     run(PY, "-m", "uvicorn", "api:app", "--host", "0.0.0.0", "--port", port)
@@ -65,7 +70,7 @@ def evals():
     run(PY, "-m", "evals.run")
 
 
-TASKS = {f.__name__: f for f in (setup, migrate, seed, ingest, pipeline, serve, test, evals)}
+TASKS = {f.__name__: f for f in (setup, migrate, seed, ingest, pipeline, maintenance, serve, test, evals)}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in TASKS:

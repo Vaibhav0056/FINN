@@ -2,8 +2,8 @@
 # and to Indian users).
 #
 # Free plan: the instance sleeps when idle. The web service never runs long jobs: GitHub Actions
-# (.github/workflows/ingest.yml) runs ingest -> pipeline -> alerts at 08:00, 16:30, 19:00 and 22:00 IST against Neon,
-# precomputes research after the 22:00 run, and pings /health every 10 minutes. cron-job.org can also trigger a
+# (.github/workflows/ingest.yml) runs ingest -> pipeline -> alerts at 08:00, 16:30, 19:00 and 22:00 IST against Neon.
+# Nightly research and keep-awake are opt-in Actions variables. cron-job.org can also trigger a
 # refresh with POST /tasks/ingest and the header X-FINN-Task-Token.
 #
 # scripts/start.sh migrates (Neon's direct endpoint), seeds idempotently, then runs

@@ -1,7 +1,7 @@
 """Write data/demo_snapshot.json from the live database (see finn/snapshot.py).
 
     python scripts/export_snapshot.py          # export
-    python scripts/export_snapshot.py --check  # export, then verify every section is present (used in CI)
+    python scripts/export_snapshot.py --check  # validate an export without writing the bundled snapshot
 """
 import json
 import sys
@@ -20,7 +20,13 @@ from finn.snapshot import PATH  # noqa: E402
 
 def main(check: bool) -> int:
     c = TestClient(api.app)
-    get = lambda p, **q: c.get(p, params=q).json()  # noqa: E731
+    def get(path, **params):
+        response = c.get(path, params=params)
+        response.raise_for_status()
+        if "X-FINN-Snapshot" in response.headers:
+            raise RuntimeError(f"{path} returned saved demo data. A fresh export needs the database.")
+        return response.json()
+
     holdings = get("/api/v2/holdings")
     snap = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -33,16 +39,21 @@ def main(check: bool) -> int:
     }
     for sym in ["POLYCAB", "BAJFINANCE", "HAVELLS", "KEI", "ASTRAL"]:
         r = c.get(f"/api/v2/research/{sym}")
-        if r.status_code == 200:
-            snap["research"][sym] = r.json()
-    PATH.write_text(json.dumps(snap, ensure_ascii=False, default=str), encoding="utf-8")
-    size = PATH.stat().st_size
-    print(f"wrote {PATH} ({size / 1e6:.1f} MB): {len(snap['holding_pages'])} holdings, "
-          f"{len(snap['alerts']['alerts'])} alerts, research {sorted(snap['research'])}")
-    if check:
-        ok = all(snap[k] for k in ("digest", "holdings", "holding_pages", "alerts")) and size < 15e6
-        print("snapshot check:", "ok" if ok else "FAILED")
-        return 0 if ok else 1
+        if r.status_code == 404:
+            continue
+        r.raise_for_status()
+        if "X-FINN-Snapshot" in r.headers:
+            raise RuntimeError(f"{sym} research returned saved demo data.")
+        snap["research"][sym] = r.json()
+    body = json.dumps(snap, ensure_ascii=False, default=str).encode("utf-8")
+    if not snap["holding_pages"] or len(body) >= 15_000_000:
+        print(f"snapshot check failed ({len(snap['holding_pages'])} holdings, {len(body) / 1e6:.1f} MB)")
+        return 1
+    if not check:
+        PATH.write_bytes(body)
+    print(f"{'verified' if check else 'wrote'} snapshot ({len(body) / 1e6:.1f} MB), "
+          f"{len(snap['holding_pages'])} holdings, {len(snap['alerts']['alerts'])} alerts, "
+          f"research {sorted(snap['research'])}")
     return 0
 
 

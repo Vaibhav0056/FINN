@@ -4,7 +4,7 @@ import sys
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import create_engine, pool
+from sqlalchemy import create_engine, pool, text
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from finn.config import database_url, migration_url  # noqa: E402
@@ -37,8 +37,14 @@ def run_migrations_offline():
 
 
 def run_migrations_online():
-    connectable = create_engine(migration_url() or database_url(), poolclass=pool.NullPool)
-    with connectable.connect() as connection:
+    url = migration_url() or database_url()
+    options = {"connect_timeout": 15} if url.startswith("postgresql") else {}
+    connectable = create_engine(url, poolclass=pool.NullPool, connect_args=options)
+    with connectable.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            # Render startup and GitHub Actions may upgrade the same schema.
+            connection.execute(text("SET LOCAL lock_timeout = '60s'"))
+            connection.execute(text("SELECT pg_advisory_xact_lock(724562019)"))
         context.configure(connection=connection, target_metadata=target_metadata, compare_type=True,
                           include_object=include_object)
         with context.begin_transaction():

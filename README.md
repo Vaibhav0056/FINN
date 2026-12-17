@@ -1,10 +1,42 @@
 # FINN: has anything happened that changes why I own this?
 
-**Live demo:** https://finn-ypgk.onrender.com  (mobile-first PWA; the free host may take ~30 s to wake on the first visit)
+**Live demo:** https://finn-ypgk.onrender.com  (responsive web app for desktop, laptop and mobile; free hosting may take ~30 s to wake)
 
 FINN is a decision-support agent for an investor who owns Indian stocks. It watches your portfolio and tells you only what matters (**Push**), and it researches any NSE company from primary documents on demand (**Pull**). It never says buy, sell or hold, and it never places orders.
 
 Built for the ENAM AI Engineer Build Challenge.
+
+## Desktop market desk and measured efficiency
+
+The desktop landing page is a market desk with an NSE benchmark panel, a filterable and sortable portfolio watchlist, recent exchange disclosures, and a review queue. On phones the existing Today feed remains the landing page, with Markets available in navigation. The data and review workers operate independently and share a cached, timestamped snapshot. NSE indices refresh at most once every two minutes during the Indian cash session. Yahoo Finance fills gaps in index quotes. Daily company bars remain available outside the live quote path. A review signal is rule based and requires fresh source dates. This is portfolio research and review prioritisation, never an order or trading recommendation.
+
+The evals.desk_efficiency benchmark uses a temporary SQLite database, 20 synthetic holdings and deterministic mocked market quotes. It measures the API data workers, generated payload and embedding path, with Gemini access replaced by a counted test client.
+
+| Evaluation | Before | After |
+|---|---:|---:|
+| Repeated market desk reads | No market desk | 100 reads, 3 SQL reads total |
+| Benchmark quote requests during those reads | No market desk | 1 request for 3 indices |
+| Market desk model calls | No market desk | 0 |
+| Review signal precision in the seeded case | Not applicable | 4 expected signals, 0 unexpected |
+| Desk payload | No market desk | 7,316 bytes for 20 holdings |
+| Warm desk read latency, measured locally | Not measured | p50 0.14 ms, p95 0.25 ms |
+| Embedding inputs, 30 distinct texts repeated 4 times | 3 batch requests, 120 texts | 1 request, 30 texts |
+| Estimated embedding input tokens | 900 | 225, 75% fewer |
+| Repeated warm-cache embedding reads | Per-input lookups | 1 bulk query |
+
+Run the reproducible benchmark with python -m evals.desk_efficiency. Synthetic data, a local Windows SQLite run, and mocked responses make the results a code-path efficiency check. Latencies do not predict production network time. The review test checks expected decisions in its seeded scenario, not their future investment returns. Thesis review signals expire after 30 days without an updated status.
+
+The existing broader evaluation suite also ran against the currently configured local database. It reported push classification at 15% on the tuning set and 5% on the blind set, 10% exact match on results extraction, and 0% thesis impact agreement. The guidance and copilot checks passed their stated tests. Those labeled filing IDs mostly resolve to different rows in this database than the CSV symbols and titles: only 3/40 tuning rows and 1/20 holdout rows matched filing identities. These scores therefore do not validate current model quality. Rebuild the matching labeled filing corpus before using the wider suite to tune classifiers.
+
+After the original local-database evaluation, the filing classifier was improved and a separate content-based rule evaluation was added. It reads category, subcategory, subject and summary directly from each labeled CSV row, so its results do not depend on live database IDs or any model calls. Current results are **90% accuracy, 0.948 macro F1 and 100% recall of material filings at the review-priority threshold** on the 40-row tuning set. The 20-row holdout scores **100% accuracy, 1.000 macro F1 and 100% material recall**. Review-priority precision is 25% on tuning and 33% on holdout. The tuning set has four misclassifications, all low-priority rows, while the holdout has none. The initial matching content-only rule baseline was 70% tuning accuracy with 100% holdout accuracy. Changes raised tuning accuracy while maintaining perfect holdout accuracy. The holdout is small, so this is a limited check. Run `python -m evals.classifier_eval` to reproduce these metrics. The database-backed classifier and thesis scores above remain unverified until the labeled IDs are aligned with the active database.
+
+## Retention and scheduled jobs
+
+python -m finn.maintenance previews cleanup. python -m finn.maintenance --apply --files-only prunes the local PDF download cache. The policy keeps PDFs up to 30 days when the cache remains below 256 MiB and otherwise removes the oldest eligible files first. A fresh file is left alone for an hour so an active download can finish. The app scheduler runs this cleanup daily. Windows installs can also create the FINN PDF Cache Retention daily task. This workspace's cache was reduced by 2,021,247,245 bytes (1.88 GiB) across 373 PDFs. Parsed page text remains in the database, and a source PDF is fetched again when a reader needs it.
+
+python -m finn.maintenance --apply --db-only prunes ingestion logs older than 90 days, LLM usage logs and model cache entries older than 180 days, stale quota markers older than 7 days, and finished research jobs older than 45 days. The GitHub Actions retention job runs nightly for database rows. The database scheduler does not delete primary filings, prices, reports, evidence or portfolio history. The maintenance command defaults to a dry run.
+
+Public GitHub Actions job records showed the latest failed scheduled run stopping at demo snapshot export, and older runs failing during migrations. The ingest workflow now skips snapshot export, validates the database secret before migrations, coordinates database work through a shared concurrency group and database advisory transaction lock, and bounds failed-connection timeouts. Migration errors remain visible in the job log. Nightly LLM precomputation and ten-minute hosting pings require explicit Actions variables. One local migration was verified at Alembic head. The historical job logs were not accessible publicly for full exception text. CI must still verify the remote database migrations against its configured Neon credentials.
 
 | Today | Holdings | Research | Alerts |
 |---|---|---|---|

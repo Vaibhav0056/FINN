@@ -22,7 +22,9 @@ def main() -> int:
                      r["classification_accuracy"] >= 0.9))
         rows.append((name, f"material recall in attention (n={r['material_n']})",
                      f"{r['material_recall_attention']:.0%}", "100%", r["material_recall_attention"] == 1.0))
-        rows.append((name, "share of attention that is material", f"{r['attention_precision_proxy']:.0%}", "report", True))
+        precision = r["attention_precision_proxy"]
+        rows.append((name, "share of attention that is material", f"{precision:.0%}" if precision is not None else "n/a",
+                     "report", True))
     r = results_eval.run(verbose=False)
     rows.append(("results (10 hand-read statements)", f"exact match ({r['cells']} cells)",
                  f"{r['exact_match']:.0%}" if r["exact_match"] is not None else "n/a", "≥ 90%", (r["exact_match"] or 0) >= 0.9))

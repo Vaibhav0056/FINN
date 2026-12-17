@@ -184,8 +184,11 @@ def _results(f: Filing, c: Company | None, use_llm: bool) -> dict:
     from .parser import statement_pages
     cands = statement_pages(fast)
     # layout text for each candidate P&L page and the page after it (tables that continue onto the next page)
-    pages = docs.layout_pages(path, fast, cands + [c + 1 for c in cands]) if path and cands else (
-        docs.plumber_pages(path) if path else fast)
+    try:
+        pages = docs.layout_pages(path, fast, cands + [c + 1 for c in cands]) if path and cands else (
+            docs.plumber_pages(path) if path else fast)
+    except FileNotFoundError:
+        pages = fast  # Retention may remove the local cache between lookup and open.
     from ..fiscal import to_ist
     out = results.extract(pages, f.subject, c.bse_snapshot if c else None, use_llm=use_llm, budget_key=f"filing:{f.id}",
                           filed_on=to_ist(f.filed_at).date())

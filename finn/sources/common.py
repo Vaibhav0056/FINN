@@ -8,6 +8,7 @@ import time
 from urllib.parse import urlparse
 
 import requests
+from sqlalchemy import or_
 from sqlalchemy.dialects import postgresql, sqlite
 
 from ..config import USER_AGENT
@@ -69,8 +70,11 @@ def insert_ignore(model, rows: list[dict], conflict_cols: list[str], update_cols
             chunk = rows[chunk_start:chunk_start + 500]
             if update_cols:
                 stmt = ins.values(chunk)
-                stmt = stmt.on_conflict_do_update(index_elements=conflict_cols,
-                                                  set_={c: getattr(stmt.excluded, c) for c in update_cols})
+                values = {c: getattr(stmt.excluded, c) for c in update_cols}
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=conflict_cols, set_=values,
+                    where=or_(*(getattr(model, col).is_distinct_from(value) for col, value in values.items())),
+                )
                 # xmax = 0 marks a fresh insert (Postgres); on SQLite count by existence beforehand
                 if dialect == "postgresql":
                     res = s.execute(stmt.returning(postgresql_xmax_is_zero()))
@@ -81,12 +85,7 @@ def insert_ignore(model, rows: list[dict], conflict_cols: list[str], update_cols
                     added += len(chunk) - before
             else:
                 stmt = ins.values(chunk).on_conflict_do_nothing(index_elements=conflict_cols)
-                if dialect == "postgresql":
-                    added += len(s.execute(stmt.returning(*[getattr(model, conflict_cols[0])])).all())
-                else:
-                    before = _count_existing(s, model, conflict_cols, chunk)
-                    s.execute(stmt)
-                    added += len(chunk) - before
+                added += len(s.execute(stmt.returning(getattr(model, conflict_cols[0]))).all())
     return added
 
 

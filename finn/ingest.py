@@ -155,6 +155,18 @@ def run(days: int = LOOKBACK_DAYS, trigger: str = "manual", pipeline: bool = Tru
         return out
 
 
+def run_errors(result: dict) -> list[str]:
+    errors = [result["alarm"]["message"]] if result.get("alarm") else []
+    for stage in ("announcements", "prices", "events", "snapshots"):
+        error = (result.get(stage) or {}).get("error")
+        if error:
+            errors.append(f"{stage}: {error}")
+    for stage, detail in (result.get("pipeline") or {}).items():
+        if isinstance(detail, str) and detail.startswith("failed:"):
+            errors.append(f"{stage}: {detail}")
+    return errors
+
+
 def backfill_results(days: int = 365, pipeline: bool = True) -> dict:
     """One-off: a year of results filings (BSE category 'Result') for every company. Four quarterly filings carry
     eight distinct quarters (each prints the quarter, the one before and the year-ago quarter), which the 8-quarter
@@ -254,7 +266,7 @@ def main(argv: list[str]) -> int:
     else:
         res = run(trigger="cli", pipeline="--no-pipeline" not in argv)
     print(json.dumps(res, indent=1, default=str))
-    return 1 if res.get("alarm") else 0
+    return 1 if run_errors(res) else 0
 
 
 if __name__ == "__main__":

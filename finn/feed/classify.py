@@ -27,6 +27,7 @@ RULES: list[tuple[str, list[str]]] = [
     # Promoter-group members moving to the public category: procedural, never a governance red flag by itself.
     ("routine_compliance", [r"reclassification (of|from|for) .{0,40}(promoter|shareholder category|public)",
                             r"reclassification from .{0,30}promoter"]),
+    ("routine_compliance", [r"regulation\s*31\s*a\s*\(\s*8\s*\)"]),
     ("board_meeting_notice", [r"^board meeting \| board meeting", r"intimation of board meeting", r"\bto consider\b",
                               r"to announce .*results on", r"prior intimation"]),
     ("agm_egm", [r"\bagm\b", r"\begm\b", r"annual general meeting", r"extra-?ordinary general meeting", r"postal ballot",
@@ -41,30 +42,37 @@ RULES: list[tuple[str, list[str]]] = [
                             r"reg\.? 32", r"intimation of (record|cut-?off) date for (e-?voting|agm)"]),
     # Another company's results (a parent's, e.g. Suzuki for Maruti) are context, not this company's results.
     ("other", [r"results? (issued|published|announced|declared) by (?!the company)"]),
+    ("investor_meet", [r"investor presentation", r"earnings presentation", r"analyst presentation"]),
+    ("results", [r"press release on financial results"]),
     ("results", [r"^result \|", r"financial results", r"\bresults? for the (quarter|half|year)"]),
-    ("mgmt_change", [r"change in management", r"change in directorate", r"resignation", r"cessation", r"retirement",
+    ("mgmt_change", [r"change in management", r"change in directorate", r"change in (managing director|md|chief executive officer|ceo|cfo)", r"resignation", r"cessation", r"retirement",
                      r"appointment of", r"key managerial", r"re-?appointment", r"senior management personnel"]),
-    ("m_and_a", [r"acquisition", r"amalgamation", r"merger", r"scheme of arrangement", r"business transfer",
+    ("insider_pledge", [r"\bsast\b", r"insider trading", r"promoter encumbrance"]),
+    ("m_and_a", [r"public takeover offer", r"takeover offer", r"acquisition", r"amalgamation", r"merger", r"scheme of arrangement", r"business transfer",
                  r"share purchase agreement", r"demerger", r"divest", r"disinvestment", r"\bsale of\b", r"joint venture"]),
+    ("credit_rating", [r"credit rating", r"\brating\b"]),
     ("fundraise", [r"issue of securities", r"\bqip\b", r"qualified institutional placement", r"preferential",
                    r"rights issue", r"\bncds?\b", r"debentures?", r"fund ?rais", r"initial public offer|\bipo\b",
                    r"listing of equity shares"]),
-    ("order_win", [r"(bagging|receiving|award|receipt) of order", r"order\(s\) or contract", r"\border win", r"bags? .*order"]),
-    ("credit_rating", [r"credit rating", r"\brating\b"]),
+    ("order_win", [r"(bagging|receiving|award|receipt) of order", r"order\(s\) or contract", r"\border win", r"bags? .*order",
+                    r"(harmoni[sz]e|transform|moderni[sz]e) .*application landscape",
+                    r"technology transformation for"]),
     ("dividend_action", [r"dividend", r"buy-?back", r"\bbonus\b", r"stock split|sub-division", r"record date"]),
     ("litigation_regulatory", [r"litigation", r"penalt", r"show cause", r"sebi order", r"tax demand", r"\bgst\b",
                                r"income tax", r"rumou?r", r"clarification", r"insolvency|cirp", r"regulatory action",
-                               r"\bfine\b", r"dispute", r"labor certification", r"warning letter", r"form 483|\busfda\b.{0,40}observation"]),
+                               r"\bnclt\b.{0,30}order|order.{0,30}\bnclt\b", r"\bfine\b", r"dispute", r"labor certification",
+                               r"warning letter", r"form 483|\busfda\b.{0,40}observation"]),
     ("insider_pledge", [r"pledge", r"\bsast\b", r"insider trading", r"encumbrance", r"trading plan"]),
     ("investor_meet", [r"analyst", r"investor meet", r"investor conference", r"earnings call", r"conference call",
                        r"audio recording", r"investor presentation", r"earnings presentation", r"results presentation",
-                       r"analyst presentation", r"transcript", r"meeting updates", r"investor call", r"media statement"]),
+                       r"analyst presentation", r"strategy briefing", r"transcript", r"meeting updates", r"investor call", r"media statement"]),
 ]
 _COMPILED = [(t, [re.compile(p) for p in pats]) for t, pats in RULES]
 
 
-def rule_classify(category: str | None, subcategory: str | None, subject: str | None) -> str | None:
-    text = f"{category or ''} | {subcategory or ''} | {subject or ''}".lower()
+def rule_classify(category: str | None, subcategory: str | None, subject: str | None,
+                  body: str | None = None) -> str | None:
+    text = f"{category or ''} | {subcategory or ''} | {subject or ''} | {body or ''}".lower()
     for t, pats in _COMPILED:
         if any(p.search(text) for p in pats):
             return t
@@ -94,7 +102,7 @@ def classify(filings: list[dict], use_llm: bool = True) -> dict[int, tuple[str, 
     to 'other' so the filing still appears (at worth-a-look weight) rather than vanishing."""
     out, unmatched = {}, []
     for f in filings:
-        t = rule_classify(f.get("category_raw"), f.get("subcategory_raw"), f.get("subject"))
+        t = rule_classify(f.get("category_raw"), f.get("subcategory_raw"), f.get("subject"), f.get("body"))
         if t:
             out[f["id"]] = (t, "rule")
         else:

@@ -21,9 +21,10 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Type
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
@@ -135,21 +136,25 @@ def primary_model(tier: str) -> str:
     return config.STRONG_MODEL if tier == "strong" else config.CHEAP_MODEL
 
 
-def pool(tier: str) -> list[str]:
+def _configured_models(tier: str) -> list[str]:
     import os
     env = os.getenv("STRONG_FALLBACKS" if tier == "strong" else "CHEAP_FALLBACKS")
     extra = [m.strip() for m in env.split(",")] if env else DEFAULT_POOLS[tier]
-    models = [primary_model(tier)] + [m for m in extra if m and m != primary_model(tier)]
-    with session() as s:
-        dead = set(s.scalars(select(LLMQuota.model).where(LLMQuota.day == date.today())))
-    alive = [m for m in models if m not in dead]
+    return list(dict.fromkeys([primary_model(tier), *filter(None, extra)]))
+
+
+def _quota_day():
+    return datetime.now(ZoneInfo("America/Los_Angeles")).date()
+
+
+def pool(tier: str) -> list[str]:
+    models = _configured_models(tier)
     if tier == "strong":
-        # Disclosed downgrade, never an escalation: if STRONG_MODEL is out of quota, rate-limited or times out, the
-        # next try is CHEAP_MODEL (fast, rarely times out), then the other models; Result.meta records it.
-        rest = alive[1:] + [m for m in pool("cheap") if m not in alive]
-        nxt = [primary_model("cheap")] if primary_model("cheap") in rest else []
-        alive = alive[:1] + nxt + [m for m in rest if m not in nxt]
-    return alive
+        cheap = _configured_models("cheap")
+        models = list(dict.fromkeys([models[0], cheap[0], *models[1:], *cheap[1:]]))
+    with session() as s:
+        dead = set(s.scalars(select(LLMQuota.model).where(LLMQuota.day == _quota_day())))
+    return [m for m in models if m not in dead]
 
 
 def _strong_list() -> list[str]:
@@ -159,9 +164,8 @@ def _strong_list() -> list[str]:
 
 
 def _mark_exhausted(model: str):
-    with session() as s:
-        if not s.get(LLMQuota, (model, date.today())):
-            s.add(LLMQuota(model=model, day=date.today()))
+    from ..sources.common import insert_ignore
+    insert_ignore(LLMQuota, [{"model": model, "day": _quota_day()}], ["model", "day"])
 
 
 def price_row(model: str) -> tuple[float, float]:
@@ -277,14 +281,20 @@ def call(task: str, prompt_id: str, inputs: dict, schema: Type[BaseModel] | None
         raise LLMUnavailable(f"every {tier}-tier model is out of quota today")
     last_err: Exception | None = None
     reasons: list[str] = []          # why earlier models were passed over, for the receipt
+    allowance = 6
     for model in models:
+        if not allowance:
+            break
         if deadline_s is not None and time.monotonic() - t0 >= deadline_s:
             reasons.append(f"stopped: {deadline_s:.0f} s budget for this step used up")
             break
         attempt, fixups = 0, 0
         current_prompt = prompt
-        while attempt < max_attempts:
+        while attempt < max_attempts and allowance:
+            if deadline_s is not None and time.monotonic() - t0 >= deadline_s:
+                break
             attempt += 1
+            allowance -= 1
             ts = time.monotonic()
             try:
                 resp = _generate(model, current_prompt, schema)
@@ -346,41 +356,55 @@ def embed(texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT", budget_key: s
     """768-dim embeddings, cached per text like any other call."""
     from google.genai import types
     model = config.EMBED_MODEL
-    out: list[list[float] | None] = [None] * len(texts)
+    if not texts:
+        return []
+    if batch < 1:
+        raise ValueError("embedding batch size must be positive")
+    from ..sources.common import insert_ignore
     keys = [hashlib.sha256(f"{model}\x00{task_type}\x00768\x00{t}".encode()).hexdigest() for t in texts]
+    text_by_key = dict(zip(keys, texts))
+    unique_keys = list(text_by_key)
+    vectors = {}
     with session() as s:
-        for i, k in enumerate(keys):
-            hit = s.get(LLMCache, k)
-            if hit:
-                out[i] = hit.response["v"]
-    todo = [i for i, v in enumerate(out) if v is None]
-    if len(todo) < len(texts):
+        for start in range(0, len(unique_keys), 500):
+            for key, response in s.execute(select(LLMCache.key_sha, LLMCache.response)
+                                           .where(LLMCache.key_sha.in_(unique_keys[start:start + 500]))):
+                vectors[key] = response["v"]
+        if len(vectors) < len(unique_keys) and s.get(LLMQuota, (model, _quota_day())):
+            raise LLMUnavailable(f"{model} is out of quota today")
+    todo = [key for key in unique_keys if key not in vectors]
+    if vectors:
         _log(task="embed", prompt_id=None, model=model, tier="cheap", cache_hit=True, budget_key=budget_key)
     for start in range(0, len(todo), batch):
-        idx = todo[start:start + batch]
+        if budget_key and spent(budget_key) >= config.MAX_COST_PER_REPORT_USD:
+            raise BudgetExceeded(f"{budget_key} reached ${config.MAX_COST_PER_REPORT_USD}")
+        batch_keys = todo[start:start + batch]
         for attempt in range(1, 4):
             ts = time.monotonic()
             try:
                 # One Content per text: gemini-embedding-2 treats a list of plain strings as ONE multi-part input
                 # and returns a single vector for the whole batch (found when retrieval returned noise).
                 r = get_client().models.embed_content(
-                    model=model, contents=[types.Content(parts=[types.Part(text=texts[i])]) for i in idx],
+                    model=model, contents=[types.Content(parts=[types.Part(text=text_by_key[key])]) for key in batch_keys],
                     config=types.EmbedContentConfig(output_dimensionality=768, task_type=task_type))
-                if len(r.embeddings) != len(idx):
-                    raise LLMUnavailable(f"embed returned {len(r.embeddings)} vectors for {len(idx)} texts")
-                tin = sum(len(texts[i]) for i in idx) // 4  # the embed API doesn't return usage; ~4 chars/token
+                if len(r.embeddings) != len(batch_keys):
+                    raise LLMUnavailable(f"embed returned {len(r.embeddings)} vectors for {len(batch_keys)} texts")
+                tin = sum(len(text_by_key[key]) for key in batch_keys) // 4  # API omits usage
                 _log(task="embed", prompt_id=None, model=model, tier="cheap", in_tokens=tin,
                      cost_usd=cost(model, tin, 0), latency_ms=int((time.monotonic() - ts) * 1000), budget_key=budget_key)
-                with session() as s:
-                    for i, e in zip(idx, r.embeddings):
-                        out[i] = list(e.values)
-                        s.merge(LLMCache(key_sha=keys[i], task="embed", model=model, response={"v": out[i]}))
+                new_vectors = {key: list(e.values) for key, e in zip(batch_keys, r.embeddings)}
+                insert_ignore(LLMCache, [{"key_sha": key, "task": "embed", "model": model, "response": {"v": vector}}
+                                         for key, vector in new_vectors.items()], ["key_sha"])
+                vectors.update(new_vectors)
                 break
             except Exception as e:  # noqa: BLE001
                 _log(task="embed", prompt_id=None, model=model, tier="cheap", ok=False, error=str(e)[:500],
                      budget_key=budget_key)
-                if _kind(e) == "transient" and attempt < 3:
+                kind = _kind(e)
+                if kind == "exhausted":
+                    _mark_exhausted(model)
+                if kind == "transient" and attempt < 3:
                     sleep(min(2 ** attempt, 20))
                     continue
                 raise LLMUnavailable(f"embed failed: {str(e)[:300]}") from e
-    return out  # type: ignore[return-value]
+    return [vectors[key] for key in keys]

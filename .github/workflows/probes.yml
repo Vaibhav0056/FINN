@@ -18,5 +18,7 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python -m finn.ingest --probe | tee probe.txt
+      - run: |
+          set -o pipefail
+          python -m finn.ingest --probe | tee probe.txt
       - run: cat probe.txt >> "$GITHUB_STEP_SUMMARY"

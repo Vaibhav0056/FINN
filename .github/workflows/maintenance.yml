@@ -1,0 +1,26 @@
+name: Retention
+on:
+  schedule:
+    - cron: "17 20 * * *" # 01:47 IST
+  workflow_dispatch: {}
+
+jobs:
+  retention:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: finn-database-jobs
+      cancel-in-progress: false
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Apply retention policy
+        run: |
+          set -o pipefail
+          python -m finn.maintenance --apply --db-only | tee -a "$GITHUB_STEP_SUMMARY"

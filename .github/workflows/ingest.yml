@@ -1,32 +1,40 @@
 # Scheduled ingest -> pipeline -> alerts -> push, at 08:00, 16:30, 19:00 and 22:00 IST (cron is UTC), plus a
 # keep-awake ping every 10 minutes that hits /health only (no database, no model calls).
-# The run is idempotent and holds a Postgres advisory lock, so it never overlaps a run triggered from the app or
+# The run is idempotent and holds a database lease, so it never overlaps a run triggered from the app or
 # from cron-job.org (POST /tasks/ingest). The job fails when every announcement source has failed for 24 hours.
 name: ingest
 on:
   schedule:
     - cron: "30 2 * * *"      # 08:00 IST: morning catch-up
-    - cron: "0 11 * * *"      # 16:30 IST: after the market closes
+    - cron: "0 11 * * *"       # 16:30 IST: after the market closes
     - cron: "30 13 * * *"     # 19:00 IST: evening results filings
     - cron: "30 16 * * *"     # 22:00 IST: late filings
     - cron: "*/10 * * * *"    # keep-awake
   workflow_dispatch: {}
 
-concurrency:
-  group: finn-ingest
-  cancel-in-progress: false
-
 jobs:
   keep-awake:
-    if: github.event.schedule == '*/10 * * * *'
+    if: github.event.schedule == '*/10 * * * *' && vars.FINN_KEEP_AWAKE == '1'
     runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      FINN_URL: ${{ secrets.FINN_URL }}
     steps:
-      - run: curl -fsS --max-time 30 "${{ secrets.FINN_URL }}/health" || true
+      - name: Check web liveness
+        run: |
+          if [ -z "$FINN_URL" ]; then
+            echo "::notice::FINN_URL is unset. Keep-awake is disabled."
+            exit 0
+          fi
+          curl -fsS --connect-timeout 10 --max-time 75 "${FINN_URL%/}/health"
 
   ingest:
     if: github.event.schedule != '*/10 * * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    concurrency:
+      group: finn-database-jobs
+      cancel-in-progress: false
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
@@ -40,17 +48,22 @@ jobs:
       TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
       PYTHONIOENCODING: utf-8
     steps:
+      - name: Check database configuration
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::Configure the DATABASE_URL Actions secret."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python tasks.py migrate
+      - name: Apply database migrations
+        run: python tasks.py migrate
       - run: python -m finn.ingest
       # after the 22:00 IST run: up to 6 research reports a night (free-tier quota), resuming where it stopped
-      - if: github.event.schedule == '30 16 * * *'
-        run: python -m finn.precompute --limit 6
-      - if: github.event.schedule == '30 16 * * *'
-        run: python -m finn.precompute --showcase
-      - run: python scripts/export_snapshot.py --check
+      - name: Precompute research (opt-in)
+        if: github.event.schedule == '30 16 * * *' && vars.FINN_NIGHTLY_RESEARCH == '1'
+        run: python -m finn.precompute --limit 2

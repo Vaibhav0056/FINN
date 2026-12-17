@@ -20,7 +20,7 @@
 </head>
 <body>
 
-<div class="app" x-data="finn()" x-init="init()" :class="((route==='holding' && holding) || (route==='research' && param)) && 'has-cp'">
+<div class="app" x-data="finn()" :data-route="route" :class="((route==='holding' && holding) || (route==='research' && param)) && 'has-cp'">
 
   <!-- ===================== header ===================== -->
   <header class="top">
@@ -64,7 +64,7 @@
           <h1 class="trunc" :class="route==='holding' || (route==='research' && param) ? 'sub' : ''" x-text="title()"></h1>
         </div>
         <template x-if="route==='alerts' && unread"><button class="btn quiet" @click="readAll()">Mark all read</button></template>
-        <template x-if="['holdings','research','alerts'].includes(route)"><a class="ibtn" href="#settings" aria-label="Settings"><svg class="i"><use href="/static/icons.svg#i-gear"/></svg></a></template>
+        <template x-if="['market','holdings','research','alerts'].includes(route)"><a class="ibtn" href="#settings" aria-label="Settings"><svg class="i"><use href="/static/icons.svg#i-gear"/></svg></a></template>
       </div>
     </template>
   </header>
@@ -77,6 +77,86 @@
         <span class="grow" x-text="'Couldn\'t load: ' + net.error"></span><button class="btn quiet" @click="retry()">Retry</button></div></div>
     </div>
     <div class="notice warn mt12" x-show="net.stale" x-cloak role="status">Showing the last copy: the server didn't answer just now.</div>
+
+    <section class="desk" x-show="route==='market'" x-cloak aria-label="Market desk">
+      <div class="desk-toolbar row wrap">
+        <span class="badge outline" x-show="desk" :class="desk?.session_open ? 'intact' : ''"
+              x-text="desk?.session_open ? 'Regular session' : 'Outside regular hours'"></span>
+        <span class="small t2 grow" x-text="desk?.snapshot_at ? 'Holdings snapshot · ' + deskStamp(desk.snapshot_at) : 'India · IST'"></span>
+        <button class="btn quiet" @click="loadDesk()" :disabled="deskBusy"><svg class="i s"><use href="/static/icons.svg#i-refresh"/></svg>Refresh</button>
+      </div>
+      <p class="notice warn" x-show="deskError" role="status" x-text="deskError"></p>
+      <p class="small t2" x-show="deskBusy && !desk" role="status">Loading markets…</p>
+      <template x-if="desk">
+        <div class="desk-content">
+          <div class="desk-indices" aria-label="Benchmark indices">
+            <template x-for="q in desk.quotes" :key="q.name">
+              <article class="desk-panel desk-quote">
+                <div class="row wrap"><h2 class="grow" x-text="q.name"></h2><span class="xs t2" x-text="q.state === 'recent' ? 'Recent quote' : q.state === 'stale' ? 'Stale quote' : 'Last session'"></span></div>
+                <div class="row wrap mt8"><strong class="num" x-text="fmt(q.last)"></strong>
+                  <b class="num" :class="q.change_pct > 0 ? 'up' : q.change_pct < 0 ? 'down' : 't2'" x-text="deskPct(q.change_pct)"></b></div>
+                <p class="xs t2 mt8" x-text="q.source + ' · ' + deskStamp(q.as_of)"></p>
+              </article>
+            </template>
+            <p class="desk-panel small t2" x-show="!desk.quotes.length">Benchmark quotes are unavailable.</p>
+          </div>
+          <div class="desk-grid">
+            <section class="desk-panel desk-watchlist" aria-labelledby="desk-watchlist">
+              <div class="desk-panel-head">
+                <h2 id="desk-watchlist">Portfolio watchlist</h2>
+                <p class="xs t2 mt4" x-text="desk.snapshot_at ? 'Saved snapshot' : 'Stored daily bars · adjusted price change'"></p>
+                <div class="desk-filter">
+                  <input class="input" type="search" x-model="deskFilter" placeholder="Filter holdings" aria-label="Filter holdings">
+                  <select class="input" x-model="deskSort" aria-label="Sort holdings">
+                    <option value="symbol">Symbol</option><option value="movers">Largest moves</option>
+                  </select>
+                </div>
+              </div>
+              <div class="desk-table-wrap">
+                <table class="desk-table">
+                  <thead><tr><th scope="col">Holding</th><th scope="col">Price (₹)</th><th scope="col">Day %</th><th scope="col">Thesis</th></tr></thead>
+                  <tbody>
+                    <template x-for="h in deskRows()" :key="h.symbol">
+                      <tr><th scope="row"><a :href="'#holding/' + h.symbol" x-text="h.symbol"></a>
+                            <span class="xs t2 trunc" x-text="h.name"></span></th>
+                          <td><span class="num" x-text="h.close == null ? '–' : fmt(h.close)"></span>
+                              <span class="xs t2" x-text="h.as_of ? day(h.as_of) : ''"></span></td>
+                          <td class="num" :class="h.day_pct > 0 ? 'up' : h.day_pct < 0 ? 'down' : 't2'" x-text="deskPct(h.day_pct)"></td>
+                          <td><span :class="h.status === 'at_risk' ? 'down' : h.status === 'watch' ? 'watch' : 't2'" x-text="status(h.status)"></span></td></tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+              <p class="desk-panel-head small t2" x-show="!deskRows().length">No matching holdings.</p>
+            </section>
+            <div class="desk-side">
+              <section class="desk-panel" aria-labelledby="desk-signals">
+                <h2 class="desk-panel-head" id="desk-signals">Review queue</h2>
+                <p class="desk-panel-head small t2" x-show="!desk.signals.length"
+                   x-text="desk.snapshot_at ? 'Portfolio signals require current data.' : 'No signals met the review rules.'"></p>
+                <ul class="desk-list">
+                  <template x-for="signal in desk.signals" :key="signal.symbol + signal.label">
+                    <li><a :href="signal.href"><strong x-text="signal.symbol"></strong><span class="xs watch" x-text="signal.label"></span>
+                      <p class="small clamp2 t2" :title="signal.reason" x-text="signal.reason"></p></a></li>
+                  </template>
+                </ul>
+              </section>
+              <section class="desk-panel" aria-labelledby="desk-filings">
+                <h2 class="desk-panel-head" id="desk-filings">Exchange disclosures</h2>
+                <p class="desk-panel-head small t2" x-show="!desk.filings.length">No recent disclosures available.</p>
+                <ul class="desk-list">
+                  <template x-for="filing in desk.filings.slice(0, 10)" :key="filing.id">
+                    <li><a :href="'#card/' + filing.id"><strong x-text="filing.symbol"></strong>
+                      <span class="xs t2" x-text="filing.source + ' · ' + deskStamp(filing.as_of)"></span>
+                      <p class="small clamp2" :title="filing.headline" x-text="filing.headline"></p></a></li>
+                  </template>
+                </ul>
+              </section>
+            </div>
+          </div>
+        </div>
+      </template>
+    </section>
 
     <!-- ===================== Today + Gallery feed ===================== -->
     <section x-show="route==='today' || route==='gallery'">
@@ -1161,13 +1241,16 @@
 
   <!-- bottom tabs -->
   <nav class="tabs" aria-label="Main">
+    <a class="desktop-brand" href="#market" aria-label="FINN market desk">FINN<span>Market research</span></a>
     <div class="tabs-in">
+      <a class="tab" href="#market" :aria-current="route==='market' ? 'page' : null"><svg class="i"><use href="/static/icons.svg#activity"/></svg>Markets</a>
       <a class="tab" href="#today" :aria-current="route==='today' ? 'page' : null"><svg class="i"><use href="/static/icons.svg#i-today"/></svg>Today</a>
       <a class="tab" href="#holdings" :aria-current="['holdings','holding'].includes(route) ? 'page' : null"><svg class="i"><use href="/static/icons.svg#i-hold"/></svg>Holdings</a>
       <a class="tab" href="#research" :aria-current="route==='research' ? 'page' : null"><svg class="i"><use href="/static/icons.svg#i-search"/></svg>Research</a>
       <a class="tab" href="#alerts" :aria-current="route==='alerts' ? 'page' : null"><svg class="i"><use href="/static/icons.svg#i-bell"/></svg>Alerts
         <span class="count" x-show="unread" x-text="unread > 99 ? '99+' : unread" :aria-label="unread + ' unread alerts'"></span></a>
     </div>
+    <a class="tab desktop-settings" href="#settings" :aria-current="route==='settings' ? 'page' : null"><svg class="i"><use href="/static/icons.svg#i-gear"/></svg>Settings</a>
   </nav>
 </div>
 </body>
