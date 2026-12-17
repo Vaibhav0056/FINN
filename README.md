@@ -28,7 +28,16 @@ Run the reproducible benchmark with python -m evals.desk_efficiency. Synthetic d
 
 The existing broader evaluation suite also ran against the currently configured local database. It reported push classification at 15% on the tuning set and 5% on the blind set, 10% exact match on results extraction, and 0% thesis impact agreement. The guidance and copilot checks passed their stated tests. Those labeled filing IDs mostly resolve to different rows in this database than the CSV symbols and titles: only 3/40 tuning rows and 1/20 holdout rows matched filing identities. These scores therefore do not validate current model quality. Rebuild the matching labeled filing corpus before using the wider suite to tune classifiers.
 
-After the original local-database evaluation, the filing classifier was improved and a separate content-based rule evaluation was added. It reads category, subcategory, subject and summary directly from each labeled CSV row, so its results do not depend on live database IDs or any model calls. Current results are **90% accuracy, 0.948 macro F1 and 100% recall of material filings at the review-priority threshold** on the 40-row tuning set. The 20-row holdout scores **100% accuracy, 1.000 macro F1 and 100% material recall**. Review-priority precision is 25% on tuning and 33% on holdout. The tuning set has four misclassifications, all low-priority rows, while the holdout has none. The initial matching content-only rule baseline was 70% tuning accuracy with 100% holdout accuracy. Changes raised tuning accuracy while maintaining perfect holdout accuracy. The holdout is small, so this is a limited check. Run `python -m evals.classifier_eval` to reproduce these metrics. The database-backed classifier and thesis scores above remain unverified until the labeled IDs are aligned with the active database.
+After the original local-database evaluation, the filing classifier was improved and a separate content-based rule evaluation was added. It reads category, subcategory, subject and summary directly from each labeled CSV row, so its results do not depend on live database filing IDs or model calls.
+
+| Rule classifier metric | Before, tuning (n=40) | After, tuning (n=40) | Before, holdout (n=20) | After, holdout (n=20) |
+|---|---:|---:|---:|---:|
+| Classification accuracy | 70% | 90% | 100% | 100% |
+| Macro F1 | Not measured | 0.948 | Not measured | 1.000 |
+| Material-filing recall at review priority | 2/4 (50%) | 4/4 (100%) | 2/2 (100%) | 2/2 (100%) |
+| Review-priority precision | Not measured | 25% | Not measured | 33% |
+
+The revised rules raise tuning accuracy by 20 percentage points and material-filing recall by 50 points while maintaining holdout accuracy and recall. Four tuning rows remain misclassified, all labeled non-material. The small holdout limits confidence in generalisation. Run `python -m evals.classifier_eval` to reproduce the after metrics. The before macro F1 and priority precision were not captured, so they are marked as not measured. The database-backed classifier and thesis scores above remain unverified until the labeled IDs are aligned with the active database.
 
 ## Retention and scheduled jobs
 
