@@ -441,7 +441,7 @@ header .eyebrow, .top .eyebrow { font-size: 12px; line-height: 16px; font-weight
   .desk-indices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .desk-indices > p { grid-column: 1 / -1; }
 }
-@media (min-width: 900px) {
+@media (min-width: 768px) {
   .app {
     --pad: 24px;
     --sidebar: 176px;

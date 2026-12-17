@@ -25,7 +25,7 @@ function store(key, val) {           // per-viewer conveniences only; never requ
 }
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-const homeRoute = () => matchMedia("(min-width: 900px)").matches ? "market" : "today";
+const homeRoute = () => matchMedia("(min-width: 768px)").matches ? "market" : "today";
 
 function finn() {
   return {
